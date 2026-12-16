@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>SimWorldBuilder: dokumentacja</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: grid; place-items: center;
+    background: #1e1f22; color: #d6d7da;
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  form {
+    width: min(360px, 92vw); padding: 28px; border-radius: 10px;
+    background: #2b2d31; border: 1px solid #3a3c42;
+  }
+  h1 { margin: 0 0 4px; font-size: 18px; font-weight: 600; color: #f0f0f2; }
+  p { margin: 0 0 18px; color: #9a9ca3; font-size: 13px; }
+  input {
+    width: 100%; padding: 10px 12px; border-radius: 6px; font: inherit;
+    background: #1e1f22; color: #f0f0f2; border: 1px solid #44474e; outline: none;
+  }
+  input:focus { border-color: #8a8d96; }
+  button {
+    width: 100%; margin-top: 12px; padding: 10px; border: 0; border-radius: 6px;
+    font: inherit; font-weight: 600; cursor: pointer; background: #c8cad0; color: #1e1f22;
+  }
+  button:disabled { opacity: .6; cursor: default; }
+  #msg { min-height: 20px; margin-top: 10px; font-size: 13px; color: #e0796f; }
+</style>
+</head>
+<body>
+<form id="f" autocomplete="on">
+  <h1>SimWorldBuilder</h1>
+  <p>Dokumentacja jest zaszyfrowana. Wpisz hasło dostępu.</p>
+  <input id="pw" type="password" name="password" autocomplete="current-password" placeholder="Hasło" autofocus required>
+  <button id="b" type="submit">Otwórz</button>
+  <div id="msg"></div>
+</form>
+<script>
+// Base path of the site, filled in by tools/docs/encrypt_site.mjs.
+const BASE = "/SimWorldBuilder-docs/";
+const msg = document.getElementById("msg");
+const btn = document.getElementById("b");
+
+function db() {
+  return new Promise((ok, fail) => {
+    const r = indexedDB.open("swb-docs", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("k");
+    r.onsuccess = () => ok(r.result);
+    r.onerror = () => fail(r.error);
+  });
+}
+async function idb(mode, fn) {
+  const d = await db();
+  return new Promise((ok, fail) => {
+    const t = d.transaction("k", mode);
+    const q = fn(t.objectStore("k"));
+    t.oncomplete = () => ok(q && q.result);
+    t.onerror = () => fail(t.error);
+  });
+}
+const getKey = () => idb("readonly", s => s.get("key"));
+const setKey = k => idb("readwrite", s => s.put(k, "key"));
+
+async function decrypt(key, buf) {
+  return crypto.subtle.decrypt({ name: "AES-GCM", iv: buf.slice(0, 12) }, key, buf.slice(12));
+}
+async function startWorker() {
+  await navigator.serviceWorker.register(BASE + "sw.js", { scope: BASE });
+  await navigator.serviceWorker.ready;
+  location.reload();
+}
+
+if (!("serviceWorker" in navigator) || !window.isSecureContext) {
+  msg.textContent = "Ta przeglądarka nie obsługuje Service Worker (wymagane HTTPS).";
+  btn.disabled = true;
+} else {
+  // A key is stored but the worker did not serve the page (first visit after an update): start it once.
+  getKey().then(k => {
+    if (k && !sessionStorage.getItem("swb-docs-retry")) {
+      sessionStorage.setItem("swb-docs-retry", "1");
+      startWorker();
+    }
+  }).catch(() => {});
+}
+
+document.getElementById("f").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  btn.disabled = true;
+  msg.textContent = "";
+  try {
+    const meta = await (await fetch(BASE + "gate.json", { cache: "no-store" })).json();
+    const salt = new Uint8Array(meta.salt.match(/../g).map(h => parseInt(h, 16)));
+    const pw = await crypto.subtle.importKey("raw", new TextEncoder().encode(document.getElementById("pw").value),
+                                             "PBKDF2", false, ["deriveKey"]);
+    const key = await crypto.subtle.deriveKey({ name: "PBKDF2", salt, iterations: meta.iter, hash: "SHA-256" },
+                                              pw, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+    const check = await (await fetch(BASE + "check.bin", { cache: "no-store" })).arrayBuffer();
+    try {
+      await decrypt(key, check);
+    } catch {
+      msg.textContent = "Złe hasło.";
+      btn.disabled = false;
+      return;
+    }
+    await setKey(key);
+    sessionStorage.removeItem("swb-docs-retry");
+    await startWorker();
+  } catch (e) {
+    msg.textContent = "Błąd: " + e.message;
+    btn.disabled = false;
+  }
+});
+</script>
+</body>
+</html>
